@@ -11,72 +11,81 @@
 
 Astro Actions are type-safe server functions with built-in validation. They replace manual API route boilerplate for most form/data mutation use cases.
 
-### Defining actions
+### Action input formats
+
+Check the installed Astro and Zod versions against the [Actions guide](https://docs.astro.build/en/guides/actions/) and the project's generated types. The examples use Astro 7 and Zod 4. Use an adapter for on-demand rendering.
+
+Choose the input format per action. `accept: 'form'` takes `FormData` even when called from JavaScript or server code. The default takes JSON. The schema validates both inputs and passes a parsed object to the handler.
 
 ```ts
 // src/actions/index.ts
-import { defineAction, ActionError } from 'astro:actions'
+import { defineAction } from 'astro:actions'
 import { z } from 'astro/zod'
 
+const input = z.object({ email: z.email() })
+const handler = async ({ email }: z.infer<typeof input>) => ({ email })
+
 export const server = {
-  newsletter: defineAction({
-    accept: 'form',               // 'form' for FormData, omit for JSON
-    input: z.object({
-      email: z.email(),  // Zod 4: top-level validators
-    }),
-    handler: async (input, context) => {
-      // context has: locals, cookies, request
-      if (!context.locals.user) {
-        throw new ActionError({ code: 'UNAUTHORIZED', message: 'Must be logged in' })
-      }
-      await db.subscribers.insert({ email: input.email })
-      return { success: true }
-    },
-  }),
+  newsletter: defineAction({ accept: 'form', input, handler }),
+  newsletterJson: defineAction({ input, handler }),
 }
 ```
 
-### Calling from HTML forms
+These examples only validate the address. In production, expose only the formats you need and enforce authorization in the handler before writing data.
+
+### Native HTML form
 
 ```astro
 ---
 import { actions, isInputError } from 'astro:actions'
+export const prerender = false
 const result = Astro.getActionResult(actions.newsletter)
-const inputErrors = isInputError(result?.error) ? result.error.fields : {}
+const error = result?.error
 ---
 <form method="POST" action={actions.newsletter}>
-  <input name="email" type="email" />
-  {inputErrors.email && <p>{inputErrors.email.join(', ')}</p>}
-  <button>Subscribe</button>
+  <label>Email <input name="email" type="email" required /></label>
+  <button>Check address</button>
 </form>
+{isInputError(error) && <p>{error.fields.email?.join(', ')}</p>}
+{error && !isInputError(error) && <p>Could not check the address.</p>}
+{result?.data && <p>{result.data.email}</p>}
 ```
 
-### Calling from client JavaScript
+### JavaScript callers
+
+Choose one call per submission. For a form, pass the submitted element to `FormData`. For JSON, pass an object to the JSON action.
 
 ```ts
-import { actions } from 'astro:actions'
+import { actions, isInputError } from 'astro:actions'
 
-// Safe pattern — returns { data, error }
-const { data, error } = await actions.newsletter({ email: 'test@example.com' })
-if (error) {
-  console.log(error.code, error.message)
+export async function checkForm(form: HTMLFormElement) {
+  const { data, error } = await actions.newsletter(new FormData(form))
+  if (isInputError(error)) return error.fields.email?.join(', ')
+  return error ? 'Could not check the address.' : data.email
 }
 
-// Or throw on error
-const data = await actions.newsletter.orThrow({ email: 'test@example.com' })
+export async function checkJson(email: string) {
+  const { data, error } = await actions.newsletterJson({ email })
+  if (isInputError(error)) return error.fields.email?.join(', ')
+  return error ? 'Could not check the address.' : data.email
+}
 ```
 
-### Calling from server code
+### Server callers
+
+Use `Astro.callAction` in page frontmatter or `context.callAction` in an endpoint. The input format stays the same. For a separate POST handler, choose one of these alternatives. A native form targeting the action directly already invokes it.
 
 ```ts
-// In .astro pages or middleware
-const { data, error } = await Astro.callAction(actions.newsletter, { email })
+// Form POST in on-demand page frontmatter
+const result = await Astro.callAction(actions.newsletter, await Astro.request.formData())
 
-// In API endpoints
-export const POST: APIRoute = async (context) => {
-  const { data, error } = await context.callAction(actions.newsletter, { email })
-}
+// JSON object in an endpoint with a known email string
+const resultJson = await context.callAction(actions.newsletterJson, { email })
 ```
+
+### Input checks
+
+Run the project's type check. Submit the same address through HTML, JavaScript with `FormData`, and JSON. Each path should return the address. Repeat with an invalid address and check the `email` field error. To exercise server validation, use a direct POST or bypass browser validation in the test fixture.
 
 ### Organizing actions
 
@@ -156,7 +165,7 @@ if (Astro.request.method === 'POST') {
 |---|---|
 | Build manual POST API routes for forms | Use Actions — they handle validation, CSRF, types |
 | Forget `accept: 'form'` for form submissions | JSON by default; form data needs explicit `accept: 'form'` |
-| Try to use Actions on prerendered pages | Form submissions require on-demand rendering (`export const prerender = false` or `output: 'server'`) |
+| Post a native HTML form to a prerendered page | Native form submissions require on-demand rendering (`export const prerender = false` or `output: 'server'`) |
 | Don't handle errors from Actions | Always check `error` — actions return `{ data, error }`, not raw data |
 | Assume Actions are private | Actions are **public endpoints** at `/_actions/[name]` — always validate authorization in the handler |
 | Import from wrong module | Actions: `astro:actions`, Zod: `astro/zod` (not `zod` directly) |
